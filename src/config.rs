@@ -7,6 +7,7 @@ pub struct ServerConfig {
     pub data_dir: PathBuf,
     pub token: String,
     pub max_upload_size: usize,
+    pub cors_origins: Vec<String>,
 }
 
 impl ServerConfig {
@@ -25,6 +26,12 @@ impl ServerConfig {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(52_428_800); // 50MB
+        // Comma-separated allowed origins, e.g. "https://app.example.com,chrome-extension://abc"
+        // Empty string = permissive (allow all, for development only)
+        let cors_origins = std::env::var("CLUEMIND_CORS_ORIGINS")
+            .ok()
+            .map(|s| s.split(',').map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect())
+            .unwrap_or_default();
 
         Self {
             host,
@@ -32,6 +39,7 @@ impl ServerConfig {
             data_dir,
             token,
             max_upload_size,
+            cors_origins,
         }
     }
 
@@ -60,6 +68,7 @@ mod tests {
             data_dir: PathBuf::from("./data"),
             token: "test-token".to_string(),
             max_upload_size: 52_428_800,
+            cors_origins: vec![],
         }
     }
 
@@ -81,6 +90,7 @@ mod tests {
             data_dir: PathBuf::from("/tmp/test-data"),
             token: "my-secret".to_string(),
             max_upload_size: 10_000_000,
+            cors_origins: vec!["https://example.com".to_string()],
         };
         assert_eq!(config.listen_addr(), "127.0.0.1:9090");
         assert_eq!(config.db_path(), PathBuf::from("/tmp/test-data/index.db"));

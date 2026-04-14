@@ -1,7 +1,6 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use serde_json::json;
 use tower::ServiceExt;
 
 fn create_app() -> (cluemind_server::routes::AppState, tempfile::TempDir) {

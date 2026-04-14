@@ -29,21 +29,29 @@ impl std::fmt::Display for ServerError {
 
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
-        let (status, kind) = match &self {
-            ServerError::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "database"),
-            ServerError::Serialization(_) => (StatusCode::INTERNAL_SERVER_ERROR, "serialization"),
-            ServerError::Validation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "validation"),
-            ServerError::Auth(_) => (StatusCode::UNAUTHORIZED, "auth"),
-            ServerError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-            ServerError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "io"),
-            ServerError::Upload(_) => (StatusCode::BAD_REQUEST, "upload"),
+        let (status, kind, client_message) = match &self {
+            ServerError::Database(msg) => {
+                tracing::error!("Database error: {}", msg);
+                (StatusCode::INTERNAL_SERVER_ERROR, "database", "Internal server error".to_string())
+            }
+            ServerError::Serialization(msg) => {
+                tracing::error!("Serialization error: {}", msg);
+                (StatusCode::INTERNAL_SERVER_ERROR, "serialization", "Internal server error".to_string())
+            }
+            ServerError::Validation(msg) => (StatusCode::UNPROCESSABLE_ENTITY, "validation", msg.clone()),
+            ServerError::Auth(msg) => (StatusCode::UNAUTHORIZED, "auth", msg.clone()),
+            ServerError::NotFound(msg) => (StatusCode::NOT_FOUND, "not_found", msg.clone()),
+            ServerError::Io(msg) => {
+                tracing::error!("IO error: {}", msg);
+                (StatusCode::INTERNAL_SERVER_ERROR, "io", "Internal server error".to_string())
+            }
+            ServerError::Upload(msg) => (StatusCode::BAD_REQUEST, "upload", msg.clone()),
         };
 
-        let message = self.to_string();
         let body = json!({
             "error": {
                 "kind": kind,
-                "message": message,
+                "message": client_message,
             }
         });
 

@@ -19,7 +19,6 @@ pub type AppState = Arc<AppStateInner>;
 pub struct AppStateInner {
     pub db: Database,
     pub token: String,
-    #[allow(dead_code)]
     pub max_upload_size: usize,
 }
 
@@ -54,7 +53,49 @@ pub struct SearchQuery {
     pub offset: usize,
 }
 
+impl ListQuery {
+    pub fn capped_limit(&self) -> usize {
+        self.limit.min(MAX_LIMIT)
+    }
+}
+
+impl SearchQuery {
+    pub fn capped_limit(&self) -> usize {
+        self.limit.min(MAX_LIMIT)
+    }
+}
+
 fn default_limit() -> usize { 50 }
+const MAX_LIMIT: usize = 200;
+
+/// Validate file extension — reject path separators and uncommon extensions.
+fn validate_extension(ext: &str) -> Result<String> {
+    if ext.contains('/') || ext.contains('\\') || ext.contains("..") || ext.is_empty() {
+        return Err(ServerError::Validation("Invalid file extension".to_string()));
+    }
+    // Only allow alphanumeric extensions
+    if !ext.chars().all(|c| c.is_alphanumeric()) {
+        return Err(ServerError::Validation("Invalid file extension".to_string()));
+    }
+    Ok(ext.to_lowercase())
+}
+
+/// Read file field from multipart with size limit enforcement.
+async fn read_file_field(
+    field: axum::extract::multipart::Field<'_>,
+    max_size: usize,
+) -> Result<(Option<String>, Vec<u8>)> {
+    let file_name = field.file_name().map(|s| s.to_string());
+    let bytes = field.bytes().await.map_err(|e| {
+        ServerError::Upload(format!("Failed to read file: {}", e))
+    })?;
+    if bytes.len() > max_size {
+        return Err(ServerError::Upload(format!(
+            "File too large: {} bytes (max: {})", bytes.len(), max_size
+        )));
+    }
+    Ok((file_name, bytes.to_vec()))
+}
 
 // --- Auth middleware ---
 
@@ -162,16 +203,16 @@ pub async fn create_image_drop(
     let mut file_data: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
     let mut ocr_text: Option<String> = None;
+    let max_size = state.max_upload_size;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         ServerError::Upload(format!("Multipart error: {}", e))
     })? {
         match field.name() {
             Some("file") => {
-                file_name = field.file_name().map(|s| s.to_string());
-                file_data = Some(field.bytes().await.map_err(|e| {
-                    ServerError::Upload(format!("Failed to read file: {}", e))
-                })?.to_vec());
+                let (name, data) = read_file_field(field, max_size).await?;
+                file_name = name;
+                file_data = Some(data);
             }
             Some("ocr_text") => {
                 ocr_text = Some(field.text().await.map_err(|e| {
@@ -183,11 +224,9 @@ pub async fn create_image_drop(
     }
 
     let file_data = file_data.ok_or_else(|| ServerError::Validation("Missing file field".to_string()))?;
-    let ext = file_name
-        .as_deref()
-        .and_then(|n| n.rsplit('.').next())
-        .unwrap_or("png")
-        .to_string();
+    let ext = validate_extension(
+        file_name.as_deref().and_then(|n| n.rsplit('.').next()).unwrap_or("png")
+    )?;
 
     let path = state.db.save_asset("images", &ext, &file_data)?;
 
@@ -216,16 +255,16 @@ pub async fn create_file_drop(
     let mut file_data: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
     let mut file_type: Option<String> = None;
+    let max_size = state.max_upload_size;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         ServerError::Upload(format!("Multipart error: {}", e))
     })? {
         match field.name() {
             Some("file") => {
-                file_name = field.file_name().map(|s| s.to_string());
-                file_data = Some(field.bytes().await.map_err(|e| {
-                    ServerError::Upload(format!("Failed to read file: {}", e))
-                })?.to_vec());
+                let (name, data) = read_file_field(field, max_size).await?;
+                file_name = name;
+                file_data = Some(data);
             }
             Some("file_type") => {
                 file_type = Some(field.text().await.map_err(|e| {
@@ -237,11 +276,9 @@ pub async fn create_file_drop(
     }
 
     let file_data = file_data.ok_or_else(|| ServerError::Validation("Missing file field".to_string()))?;
-    let ext = file_name
-        .as_deref()
-        .and_then(|n| n.rsplit('.').next())
-        .unwrap_or("bin")
-        .to_string();
+    let ext = validate_extension(
+        file_name.as_deref().and_then(|n| n.rsplit('.').next()).unwrap_or("bin")
+    )?;
     let ft = file_type.unwrap_or_else(|| ext.clone());
 
     let path = state.db.save_asset("files", &ext, &file_data)?;
@@ -271,16 +308,16 @@ pub async fn create_voice_drop(
     let mut file_data: Option<Vec<u8>> = None;
     let mut file_name: Option<String> = None;
     let mut transcription: Option<String> = None;
+    let max_size = state.max_upload_size;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
         ServerError::Upload(format!("Multipart error: {}", e))
     })? {
         match field.name() {
             Some("file") => {
-                file_name = field.file_name().map(|s| s.to_string());
-                file_data = Some(field.bytes().await.map_err(|e| {
-                    ServerError::Upload(format!("Failed to read file: {}", e))
-                })?.to_vec());
+                let (name, data) = read_file_field(field, max_size).await?;
+                file_name = name;
+                file_data = Some(data);
             }
             Some("transcription") => {
                 transcription = Some(field.text().await.map_err(|e| {
@@ -292,11 +329,9 @@ pub async fn create_voice_drop(
     }
 
     let file_data = file_data.ok_or_else(|| ServerError::Validation("Missing file field".to_string()))?;
-    let ext = file_name
-        .as_deref()
-        .and_then(|n| n.rsplit('.').next())
-        .unwrap_or("wav")
-        .to_string();
+    let ext = validate_extension(
+        file_name.as_deref().and_then(|n| n.rsplit('.').next()).unwrap_or("wav")
+    )?;
 
     let path = state.db.save_asset("voice", &ext, &file_data)?;
 
@@ -333,7 +368,7 @@ pub async fn list_drops(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<impl IntoResponse> {
-    let result = state.db.list_drops(query.status.as_deref(), query.limit, query.offset)?;
+    let result = state.db.list_drops(query.status.as_deref(), query.capped_limit(), query.offset)?;
     Ok(Json(result))
 }
 
@@ -344,21 +379,25 @@ pub async fn search_drops(
     if query.q.trim().is_empty() {
         return Err(ServerError::Validation("Search query cannot be empty".to_string()));
     }
-    let result = state.db.search_drops(&query.q, query.limit, query.offset)?;
+    let result = state.db.search_drops(&query.q, query.capped_limit(), query.offset)?;
     Ok(Json(result))
 }
 
 pub async fn update_drop(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(mut drop): Json<Drop>,
+    Json(update): Json<Drop>,
 ) -> Result<impl IntoResponse> {
-    // Ensure path ID matches body ID
-    if drop.id.to_string() != id {
-        return Err(ServerError::Validation("Path ID does not match body ID".to_string()));
-    }
-    drop.updated_at = Utc::now();
-    let updated = state.db.update_drop(&drop)?;
+    // Load existing drop — only allow updating content, tags, status
+    let mut existing = state.db.get_drop(&id)?
+        .ok_or_else(|| ServerError::NotFound(format!("Drop not found: {}", id)))?;
+
+    existing.content = update.content;
+    existing.metadata.tags = update.metadata.tags;
+    existing.status = update.status;
+    existing.updated_at = Utc::now();
+
+    let updated = state.db.update_drop(&existing)?;
     Ok(Json(updated))
 }
 
