@@ -1,4 +1,5 @@
 import { ClueMindApi } from '../shared/api';
+import { captureFullPage, captureArea } from './screenshot';
 
 export function registerContextMenus() {
   chrome.contextMenus.create({
@@ -43,17 +44,11 @@ export async function handleContextMenuClick(
       break;
     }
     case 'cluemind-screenshot-full': {
-      if (tab?.id) {
-        const { captureFullPage } = await import('./screenshot');
-        await captureFullPage(tab.id);
-      }
+      if (tab?.id) await captureFullPage(tab.id);
       break;
     }
     case 'cluemind-screenshot-area': {
-      if (tab?.id) {
-        const { captureArea } = await import('./screenshot');
-        await captureArea(tab.id);
-      }
+      if (tab?.id) await captureArea(tab.id);
       break;
     }
   }
