@@ -1,3 +1,6 @@
-/target
-data/
-*.db
+/server/target
+/server/data/
+/server/*.db
+/extension/node_modules
+/extension/dist
+/extension/package-lock.json
