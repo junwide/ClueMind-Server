@@ -4,3 +4,6 @@
 /extension/node_modules
 /extension/dist
 /extension/package-lock.json
+/target
+/data
+*.db
