@@ -68,6 +68,7 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_drops_status ON drops(status);
             CREATE INDEX IF NOT EXISTS idx_drops_created_at ON drops(created_at);
+            CREATE INDEX IF NOT EXISTS idx_drops_updated_at ON drops(updated_at);
             "
         )?;
 
@@ -239,6 +240,67 @@ impl Database {
             })?.filter_map(|r| r.ok()).collect();
             (total, items)
         };
+
+        Ok(PaginatedResult { items, total, limit, offset })
+    }
+
+    /// List drops as full Drop objects (from the `data` JSON column).
+    /// Used by the sync API which needs complete content and metadata.
+    pub fn list_full_drops(
+        &self,
+        status: Option<&str>,
+        updated_since: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<PaginatedResult<Drop>> {
+        let conn = self.conn.lock().map_err(|e| ServerError::Database(e.to_string()))?;
+
+        // Build WHERE clause dynamically
+        let mut where_clauses = Vec::new();
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+
+        if let Some(s) = status {
+            where_clauses.push(format!("status = ?{}", params.len() + 1));
+            params.push(Box::new(s.to_string()));
+        }
+        if let Some(since) = updated_since {
+            where_clauses.push(format!("updated_at > ?{}", params.len() + 1));
+            params.push(Box::new(since.to_string()));
+        }
+
+        let where_sql = if where_clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", where_clauses.join(" AND "))
+        };
+
+        let count_sql = format!("SELECT COUNT(*) FROM drops {}", where_sql);
+        let data_sql = format!(
+            "SELECT data FROM drops {} ORDER BY updated_at DESC LIMIT ?{} OFFSET ?{}",
+            where_sql,
+            params.len() + 1,
+            params.len() + 2,
+        );
+
+        let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+
+        let total: usize = conn.query_row(&count_sql, param_refs.as_slice(), |row| row.get(0))?;
+
+        // Need to re-build param refs with limit/offset appended
+        let mut full_params: Vec<Box<dyn rusqlite::types::ToSql>> = params;
+        full_params.push(Box::new(limit as i64));
+        full_params.push(Box::new(offset as i64));
+        let full_refs: Vec<&dyn rusqlite::types::ToSql> = full_params.iter().map(|p| p.as_ref()).collect();
+
+        let mut stmt = conn.prepare(&data_sql)?;
+        let items: Vec<Drop> = stmt
+            .query_map(full_refs.as_slice(), |row| {
+                let data: String = row.get(0)?;
+                Ok(data)
+            })?
+            .filter_map(|r| r.ok())
+            .filter_map(|data| serde_json::from_str::<Drop>(&data).ok())
+            .collect();
 
         Ok(PaginatedResult { items, total, limit, offset })
     }

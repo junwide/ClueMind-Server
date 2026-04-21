@@ -201,3 +201,188 @@ async fn test_search_drops() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"total\":1"));
 }
+
+// --- Tests for sync API contract fixes ---
+
+#[tokio::test]
+async fn test_list_drops_returns_full_objects() {
+    let (state, _dir) = create_app();
+
+    // Create a text drop
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"sync test content"}"#))
+        .unwrap();
+    let (status, _) = send(state.clone(), req).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // List drops — should return full Drop objects with content and metadata
+    let req = auth_req(Request::builder())
+        .uri("/api/v1/drops")
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(state, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["total"].as_u64().unwrap(), 1);
+    let items = parsed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+
+    let drop = &items[0];
+    // Must have nested content object (not flat contentType string)
+    assert!(drop["content"].is_object());
+    assert_eq!(drop["content"]["type"].as_str().unwrap(), "text");
+    assert_eq!(drop["content"]["text"].as_str().unwrap(), "sync test content");
+    // Must have nested metadata object
+    assert!(drop["metadata"].is_object());
+    assert!(drop["metadata"]["tags"].is_array());
+    // Must have standard fields
+    assert!(drop["id"].is_string());
+    assert!(drop["createdAt"].is_string());
+    assert!(drop["updatedAt"].is_string());
+    assert_eq!(drop["status"].as_str().unwrap(), "raw");
+}
+
+#[tokio::test]
+async fn test_list_drops_with_updated_since() {
+    let (state, _dir) = create_app();
+
+    // Create first drop
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"old drop"}"#))
+        .unwrap();
+    let (_, body) = send(state.clone(), req).await;
+    let old_updated = serde_json::from_str::<serde_json::Value>(&body).unwrap()["updatedAt"]
+        .as_str().unwrap().to_string();
+
+    // Create second drop
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"new drop"}"#))
+        .unwrap();
+    send(state.clone(), req).await;
+
+    // Query with updated_since = first drop's updatedAt — should return only the second
+    let req = auth_req(Request::builder())
+        .uri(&format!("/api/v1/drops?updated_since={}", urlencoding(old_updated)))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(state, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    // At least the second drop should be returned (both might be if timestamps are equal)
+    assert!(parsed["total"].as_u64().unwrap() >= 1);
+    // The newest drop should be present
+    let items = parsed["items"].as_array().unwrap();
+    assert!(items.iter().any(|d| d["content"]["text"].as_str().unwrap() == "new drop"));
+}
+
+/// URL-encode special characters for query strings.
+fn urlencoding(s: String) -> String {
+    s.replace(':', "%3A").replace('+', "%2B")
+}
+
+#[tokio::test]
+async fn test_update_drop_partial_status_only() {
+    let (state, _dir) = create_app();
+
+    // Create
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"original text"}"#))
+        .unwrap();
+    let (_, body) = send(state.clone(), req).await;
+    let drop_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str().unwrap().to_string();
+
+    // Update status only
+    let req = auth_req(Request::builder())
+        .method("PUT")
+        .uri(&format!("/api/v1/drops/{}", drop_id))
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"status":"processed"}"#))
+        .unwrap();
+    let (status, body) = send(state.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Verify: status changed, content preserved
+    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(updated["status"].as_str().unwrap(), "processed");
+    assert_eq!(updated["content"]["text"].as_str().unwrap(), "original text");
+}
+
+#[tokio::test]
+async fn test_update_drop_with_content() {
+    let (state, _dir) = create_app();
+
+    // Create
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"old content"}"#))
+        .unwrap();
+    let (_, body) = send(state.clone(), req).await;
+    let drop_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str().unwrap().to_string();
+
+    // Update content only
+    let req = auth_req(Request::builder())
+        .method("PUT")
+        .uri(&format!("/api/v1/drops/{}", drop_id))
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"content":{"type":"text","text":"new content"}}"#))
+        .unwrap();
+    let (status, body) = send(state.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(updated["content"]["text"].as_str().unwrap(), "new content");
+    // Status should remain unchanged
+    assert_eq!(updated["status"].as_str().unwrap(), "raw");
+}
+
+#[tokio::test]
+async fn test_update_drop_with_tags() {
+    let (state, _dir) = create_app();
+
+    // Create
+    let req = auth_req(Request::builder())
+        .method("POST")
+        .uri("/api/v1/drops/text")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"text":"tagged content"}"#))
+        .unwrap();
+    let (_, body) = send(state.clone(), req).await;
+    let drop_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str().unwrap().to_string();
+
+    // Update tags only
+    let req = auth_req(Request::builder())
+        .method("PUT")
+        .uri(&format!("/api/v1/drops/{}", drop_id))
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"tags":["rust","sync"]}"#))
+        .unwrap();
+    let (status, body) = send(state.clone(), req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let updated: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let tags = updated["metadata"]["tags"].as_array().unwrap();
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags[0].as_str().unwrap(), "rust");
+    assert_eq!(tags[1].as_str().unwrap(), "sync");
+    // Content should remain unchanged
+    assert_eq!(updated["content"]["text"].as_str().unwrap(), "tagged content");
+}

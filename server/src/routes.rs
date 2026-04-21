@@ -38,6 +38,7 @@ pub struct CreateUrlRequest {
 #[derive(serde::Deserialize)]
 pub struct ListQuery {
     pub status: Option<String>,
+    pub updated_since: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: usize,
     #[serde(default)]
@@ -51,6 +52,15 @@ pub struct SearchQuery {
     pub limit: usize,
     #[serde(default)]
     pub offset: usize,
+}
+
+/// Partial update request for PUT /api/v1/drops/:id.
+/// All fields are optional — only provided fields are updated.
+#[derive(serde::Deserialize)]
+pub struct DropUpdateRequest {
+    pub content: Option<serde_json::Value>,
+    pub status: Option<String>,
+    pub tags: Option<Vec<String>>,
 }
 
 impl ListQuery {
@@ -368,7 +378,12 @@ pub async fn list_drops(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<impl IntoResponse> {
-    let result = state.db.list_drops(query.status.as_deref(), query.capped_limit(), query.offset)?;
+    let result = state.db.list_full_drops(
+        query.status.as_deref(),
+        query.updated_since.as_deref(),
+        query.capped_limit(),
+        query.offset,
+    )?;
     Ok(Json(result))
 }
 
@@ -386,15 +401,22 @@ pub async fn search_drops(
 pub async fn update_drop(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(update): Json<Drop>,
+    Json(update): Json<DropUpdateRequest>,
 ) -> Result<impl IntoResponse> {
-    // Load existing drop — only allow updating content, tags, status
     let mut existing = state.db.get_drop(&id)?
         .ok_or_else(|| ServerError::NotFound(format!("Drop not found: {}", id)))?;
 
-    existing.content = update.content;
-    existing.metadata.tags = update.metadata.tags;
-    existing.status = update.status;
+    if let Some(content) = update.content {
+        existing.content = serde_json::from_value(content)
+            .map_err(|e| ServerError::Validation(format!("Invalid content: {}", e)))?;
+    }
+    if let Some(tags) = update.tags {
+        existing.metadata.tags = tags;
+    }
+    if let Some(status_str) = update.status {
+        existing.status = serde_json::from_value(serde_json::Value::String(status_str))
+            .map_err(|e| ServerError::Validation(format!("Invalid status: {}", e)))?;
+    }
     existing.updated_at = Utc::now();
 
     let updated = state.db.update_drop(&existing)?;
